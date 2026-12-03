@@ -16,7 +16,7 @@ st.set_page_config(
 )
 
 st.title("🚛 Optimisation de la collecte des déchets")
-st.markdown("Cette application calcule l'itinéraire optimal d'un camion. Si le tonnage total dépasse la capacité, le camion fera **plusieurs voyages**.")
+st.markdown("Cette application calcule l'itinéraire optimal d'un camion. Si le tonnage ou le nombre de bacs dépasse la capacité, le camion fera **plusieurs voyages**.")
 
 # =========================================================
 # INITIALISATION DE LA MÉMOIRE
@@ -49,24 +49,29 @@ with st.sidebar:
         index=0
     )
 
-    st.header("🎯 Priorité des axes")
-    poids_secondaire = st.number_input(
-        "Pénalité axe secondaire (m)",
-        min_value=0, max_value=5000, value=500, step=100,
-        help="Coût supplémentaire ajouté aux arcs menant à un bac d'axe secondaire"
+    st.header("🎯 Priorité (Optionnel)")
+    st.caption("Les lieux avec une priorité basse (ex: 1) seront visités avant ceux avec une priorité haute (ex: 3).")
+    poids_prio_2 = st.number_input(
+        "Pénalité priorité 2 (m)",
+        min_value=0, max_value=5000, value=500, step=100
     )
-    poids_tertiaire = st.number_input(
-        "Pénalité axe tertiaire (m)",
-        min_value=0, max_value=10000, value=1500, step=100,
-        help="Coût supplémentaire ajouté aux arcs menant à un bac d'axe tertiaire"
+    poids_prio_3 = st.number_input(
+        "Pénalité priorité 3+ (m)",
+        min_value=0, max_value=10000, value=1500, step=100
     )
 
-    st.header("📍 Coordonnées du dépôt (Casablanca)")
-    depot_lat = st.number_input("Latitude dépôt", value=33.5950, format="%.6f")
-    depot_lon = st.number_input("Longitude dépôt", value=-7.6180, format="%.6f")
+    st.header("📍 Coordonnées du dépôt")
+    depot_lat = st.number_input("Latitude dépôt", value=33.454679632627425, format="%.15f")
+    depot_lon = st.number_input("Longitude dépôt", value=-7.5165075382799795, format="%.15f")
 
     st.header("📂 Données des bacs")
     uploaded_file = st.file_uploader("Importer un fichier CSV ou Excel", type=["csv", "xlsx", "xls"])
+
+    st.markdown("---")
+    # BOUTON DE RÉINITIALISATION
+    if st.button("🗑️ Réinitialiser la page", use_container_width=True, type="secondary"):
+        st.session_state.resultats = None
+        st.rerun()
 
 # =========================================================
 # CHARGEMENT DES DONNÉES
@@ -79,9 +84,7 @@ def donnees_exemple():
                 "Sidi Maarouf", "Californie"],
         "tonnage": [2.5, 1.8, 3.2, 2.1, 1.5, 2.8, 1.2, 2.0, 1.7, 2.4, 3.0, 1.9],
         "nb_bacs": [15, 12, 20, 14, 10, 18, 8, 13, 11, 16, 22, 12],
-        "axe": ["principale", "secondaire", "principale", "tertiaire", "principale",
-                "secondaire", "tertiaire", "principale", "secondaire", "principale",
-                "tertiaire", "secondaire"],
+        "priorite": [1, 2, 1, 3, 1, 2, 3, 1, 2, 1, 3, 2], # 1 = top priorité, 3 = faible
         "lat": [33.5869, 33.5917, 33.6072, 33.5678, 33.5950, 33.6028,
                 33.6055, 33.5886, 33.5805, 33.5462, 33.5350, 33.5450],
         "lon": [-7.6320, -7.6780, -7.5380, -7.6650, -7.6180, -7.6520,
@@ -104,9 +107,9 @@ if uploaded_file is not None:
         if "nb_bacs" not in data_bacs.columns:
             data_bacs["nb_bacs"] = 1
             st.warning("Colonne `nb_bacs` absente : valeur 1 par défaut appliquée.")
-        if "axe" not in data_bacs.columns:
-            data_bacs["axe"] = "secondaire"
-            st.warning("Colonne `axe` absente : 'secondaire' par défaut appliqué.")
+        if "priorite" not in data_bacs.columns:
+            data_bacs["priorite"] = 2
+            st.warning("Colonne `priorite` absente : valeur 2 (secondaire) par défaut appliquée.")
 
         st.success(f"✅ {len(data_bacs)} bacs importés.")
     except Exception as e:
@@ -116,13 +119,8 @@ else:
     data_bacs = donnees_exemple()
     st.info("ℹ️ Données d'exemple (Casablanca) utilisées.")
 
-# Normalisation de la colonne axe
-data_bacs["axe"] = data_bacs["axe"].astype(str).str.lower().str.strip()
-data_bacs["axe"] = data_bacs["axe"].replace({
-    "principal": "principale", "main": "principale", "p": "principale",
-    "secondary": "secondaire", "s": "secondaire",
-    "tertiary": "tertiaire", "t": "tertiaire"
-})
+# S'assurer que la priorité est bien un entier
+data_bacs["priorite"] = pd.to_numeric(data_bacs["priorite"], errors="coerce").fillna(2).astype(int)
 
 # =========================================================
 # AFFICHAGE DES DONNÉES INITIALES
@@ -155,19 +153,17 @@ def calculer_matrice_distances(lats, lons):
             matrice[i][j] = R * (2 * np.arctan2(np.sqrt(a), np.sqrt(1-a)))
     return matrice.astype(int)
 
-
-def penalites_par_noeud(axes, poids_sec, poids_tert):
-    """Retourne un tableau de pénalité (en mètres) pour chaque nœud destination."""
-    penalites = np.zeros(len(axes), dtype=int)
-    for i, a in enumerate(axes):
-        if a == "secondaire":
-            penalites[i] = int(poids_sec)
-        elif a == "tertiaire":
-            penalites[i] = int(poids_tert)
-        else:
-            penalites[i] = 0
+def penalites_par_noeud(priorites, poids_2, poids_3):
+    """Retourne un tableau de pénalité (en mètres) selon la priorité (1=top, 2=moyen, 3+=faible)."""
+    penalites = np.zeros(len(priorites), dtype=int)
+    for i, p in enumerate(priorites):
+        if p == 1:
+            penalites[i] = 0 # Priorité maximale : aucune pénalité
+        elif p == 2:
+            penalites[i] = int(poids_2)
+        else: # p >= 3
+            penalites[i] = int(poids_3)
     return penalites
-
 
 def resoudre_cvrp_multi(distance_matrix, demandes_kg, capacite_kg,
                         demandes_bacs, capacite_bacs,
@@ -176,7 +172,7 @@ def resoudre_cvrp_multi(distance_matrix, demandes_kg, capacite_kg,
     manager = pywrapcp.RoutingIndexManager(n, nb_voyages, 0)
     routing = pywrapcp.RoutingModel(manager)
 
-    # ----- Coût d'arc : distance + pénalité de priorité sur la destination -----
+    # Coût d'arc : distance + pénalité de priorité
     def distance_callback(from_index, to_index):
         from_node = manager.IndexToNode(from_index)
         to_node = manager.IndexToNode(to_index)
@@ -185,7 +181,7 @@ def resoudre_cvrp_multi(distance_matrix, demandes_kg, capacite_kg,
     transit_idx = routing.RegisterTransitCallback(distance_callback)
     routing.SetArcCostEvaluatorOfAllVehicles(transit_idx)
 
-    # ----- Contrainte tonnage -----
+    # Contrainte tonnage
     if contrainte in ("Tonnage", "Les deux (tonnage ET bacs)"):
         def demande_callback(from_index):
             return demandes_kg[manager.IndexToNode(from_index)]
@@ -193,7 +189,7 @@ def resoudre_cvrp_multi(distance_matrix, demandes_kg, capacite_kg,
         capacites = [capacite_kg] * nb_voyages
         routing.AddDimensionWithVehicleCapacity(demande_idx, 0, capacites, True, "Tonnage")
 
-    # ----- Contrainte nombre de bacs -----
+    # Contrainte bacs
     if contrainte in ("Nombre de bacs", "Les deux (tonnage ET bacs)"):
         def bacs_callback(from_index):
             return demandes_bacs[manager.IndexToNode(from_index)]
@@ -208,7 +204,6 @@ def resoudre_cvrp_multi(distance_matrix, demandes_kg, capacite_kg,
 
     return routing.SolveWithParameters(params), manager, routing
 
-
 # =========================================================
 # CALCUL DE L'ITINÉRAIRE
 # =========================================================
@@ -216,22 +211,22 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
 
     df_complet = pd.concat([
         pd.DataFrame({"nom": ["🏭 Dépôt"], "tonnage": [0.0], "nb_bacs": [0],
-                      "axe": ["principale"], "lat": [depot_lat], "lon": [depot_lon]}),
+                      "priorite": [1], "lat": [depot_lat], "lon": [depot_lon]}),
         data_bacs.reset_index(drop=True)
     ], ignore_index=True)
 
     lats = df_complet["lat"].tolist()
     lons = df_complet["lon"].tolist()
-    axes = df_complet["axe"].tolist()
+    priorites = df_complet["priorite"].tolist()
     demandes_kg = [int(t * 1000) for t in df_complet["tonnage"].tolist()]
     demandes_bacs = [int(b) for b in df_complet["nb_bacs"].tolist()]
     capacite_kg = int(capacite_camion * 1000)
 
-    # Nombre de voyages nécessaires selon la contrainte choisie
     tonnage_total_a_collecter = sum(demandes_kg)
     bacs_total = sum(demandes_bacs)
     nb_voyages_ton = int(np.ceil(tonnage_total_a_collecter / capacite_kg)) if capacite_kg > 0 else 1
     nb_voyages_bac = int(np.ceil(bacs_total / capacite_bacs)) if capacite_bacs > 0 else 1
+    
     if contrainte == "Tonnage":
         nb_voyages = max(1, nb_voyages_ton)
     elif contrainte == "Nombre de bacs":
@@ -239,7 +234,7 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
     else:
         nb_voyages = max(1, nb_voyages_ton, nb_voyages_bac)
 
-    penalites = penalites_par_noeud(axes, poids_secondaire, poids_tertiaire)
+    penalites = penalites_par_noeud(priorites, poids_prio_2, poids_prio_3)
 
     with st.spinner(f"Calcul de la meilleure tournée en cours ({nb_voyages} voyages)..."):
         dist_matrix = calculer_matrice_distances(lats, lons)
@@ -268,7 +263,7 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
                 node = manager.IndexToNode(index)
                 tonnage = df_complet.iloc[node]["tonnage"]
                 nb_b = int(df_complet.iloc[node]["nb_bacs"])
-                axe_n = df_complet.iloc[node]["axe"]
+                prio = int(df_complet.iloc[node]["priorite"])
                 charge_t += tonnage
                 charge_b += nb_b
                 if node != 0:
@@ -278,7 +273,7 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
                 route.append({
                     "Voyage": v + 1,
                     "Lieu": df_complet.iloc[node]["nom"],
-                    "Axe": axe_n,
+                    "Priorité": prio,
                     "Tonnage (T)": round(tonnage, 2),
                     "Nb bacs": nb_b,
                     "Charge T cumulée": round(charge_t, 2),
@@ -294,7 +289,7 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
             route.append({
                 "Voyage": v + 1,
                 "Lieu": df_complet.iloc[0]["nom"],
-                "Axe": df_complet.iloc[0]["axe"],
+                "Priorité": 1,
                 "Tonnage (T)": 0.0,
                 "Nb bacs": 0,
                 "Charge T cumulée": round(charge_t, 2),
@@ -306,7 +301,6 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
             if len(route) > 2:
                 tournees.extend(route)
 
-        # Vérification : tous les bacs ont-ils été collectés ?
         bacs_attendus = sum(int(x) for x in data_bacs["nb_bacs"].tolist())
         if bacs_total_collectes < bacs_attendus:
             st.warning(
@@ -349,18 +343,15 @@ if st.session_state.resultats is not None:
     df_route = pd.DataFrame(res['tournees'])
     st.dataframe(df_route, use_container_width=True)
 
-    # Vérification de la priorisation des axes
-    st.subheader("🎯 Vérification de la priorisation des axes")
+    # Vérification de la priorisation
+    st.subheader("🎯 Vérification de la priorisation des lieux")
     for v in sorted(df_route["Voyage"].unique()):
         sous = df_route[(df_route["Voyage"] == v) & (df_route["Lieu"] != "🏭 Dépôt")]
         if sous.empty:
             continue
-        ordre_axes = sous["Axe"].tolist()
-        # Vérifie qu'aucun axe principal n'apparaît après un axe tertiaire
-        prio = {"principale": 0, "secondaire": 1, "tertiaire": 2}
-        valeurs = [prio.get(a, 1) for a in ordre_axes]
-        ok = all(valeurs[i] <= valeurs[i+1] for i in range(len(valeurs)-1))
-        st.write(f"**Voyage {v}** : {ordre_axes} — {'✅ priorisation respectée' if ok else '⚠️ ordre mixte'}")
+        ordre_prios = sous["Priorité"].tolist()
+        ok = all(ordre_prios[i] <= ordre_prios[i+1] for i in range(len(ordre_prios)-1))
+        st.write(f"**Voyage {v}** : Ordre des priorités {ordre_prios} — {'✅ respectée' if ok else '⚠️ ordre mixte'}")
 
     st.subheader("📍 Carte de l'itinéraire")
     m = folium.Map(location=[np.mean(res['lats']), np.mean(res['lons'])], zoom_start=12)
@@ -375,17 +366,17 @@ if st.session_state.resultats is not None:
         for i, row in df_voyage.iterrows():
             if "Dépôt" in row["Lieu"]:
                 icone, couleur_m = "home", "red"
-            elif row["Axe"] == "principale":
-                icone, couleur_m = "road", "darkblue"
-            elif row["Axe"] == "secondaire":
-                icone, couleur_m = "trash", "green"
+            elif row["Priorité"] == 1:
+                icone, couleur_m = "star", "darkblue"  # Top priorité
+            elif row["Priorité"] == 2:
+                icone, couleur_m = "trash", "green"    # Secondaire
             else:
-                icone, couleur_m = "trash", "lightgray"
+                icone, couleur_m = "trash", "lightgray" # Faible
 
             folium.Marker(
                 location=[row["Lat"], row["Lon"]],
                 popup=(f"Voyage {v} - {row['Lieu']}<br>"
-                       f"Axe : {row['Axe']}<br>"
+                       f"Priorité : {row['Priorité']}<br>"
                        f"{row['Tonnage (T)']} T / {row['Nb bacs']} bacs"),
                 icon=folium.Icon(color=couleur_m, icon=icone, prefix="fa")
             ).add_to(m)
