@@ -31,7 +31,7 @@ with st.sidebar:
     st.header("⚙️ Paramètres du camion")
     capacite_camion = st.number_input(
         "Capacité maximale (tonnes)",
-        min_value=1.0, max_value=50.0, value=14.0, step=0.5
+        min_value=1.0, max_value=200.0, value=14.0, step=0.5 # Modifié à 200 max
     )
     vitesse_moyenne = st.number_input(
         "Vitesse moyenne (km/h)",
@@ -102,10 +102,32 @@ st.session_state.df_edite["priorite"] = pd.to_numeric(st.session_state.df_edite[
 st.subheader("📋 Données des bacs (Modifiables)")
 st.markdown("Vous pouvez modifier les valeurs, ajouter des lignes ou en supprimer. **1 = Top priorité**, **2 = Secondaire**.")
 
+col_btn1, col_btn2 = st.columns([1, 4])
+with col_btn1:
+    if st.button("➕ Ajouter 1 ligne"):
+        # Crée une nouvelle ligne vide et l'ajoute au DataFrame
+        nouvelle_ligne = pd.DataFrame({"nom": [""], "tonnage": [0.0], "priorite": [2], "lat": [depot_lat], "lon": [depot_lon]})
+        st.session_state.df_edite = pd.concat([st.session_state.df_edite, nouvelle_ligne], ignore_index=True)
+        st.rerun()
+
+with col_btn2:
+    if st.checkbox("Générer 100 lignes vides (pour préparer la saisie)"):
+        if len(st.session_state.df_edite) < 100:
+            lignes_manquantes = 100 - len(st.session_state.df_edite)
+            nouvelles_lignes = pd.DataFrame({
+                "nom": [""] * lignes_manquantes,
+                "tonnage": [0.0] * lignes_manquantes,
+                "priorite": [2] * lignes_manquantes,
+                "lat": [depot_lat] * lignes_manquantes,
+                "lon": [depot_lon] * lignes_manquantes
+            })
+            st.session_state.df_edite = pd.concat([st.session_state.df_edite, nouvelles_lignes], ignore_index=True)
+            st.rerun()
+
 # st.data_editor permet de modifier le tableau
 data_bacs = st.data_editor(
     st.session_state.df_edite,
-    num_rows="dynamic", # Permet d'ajouter/supprimer des lignes
+    num_rows="dynamic", # Permet d'ajouter/supprimer des lignes via l'interface
     use_container_width=True,
     column_config={
         "nom": st.column_config.TextColumn("Nom du lieu", required=True),
@@ -119,10 +141,17 @@ data_bacs = st.data_editor(
 # Mise à jour de la session avec les modifications
 st.session_state.df_edite = data_bacs
 
-total_tonnage = data_bacs["tonnage"].sum()
-st.metric("Tonnage total à collecter", f"{total_tonnage:.2f} T")
-nb_voyages_min = int(np.ceil(total_tonnage / capacite_camion))
-st.metric("Nombre minimal de voyages requis", nb_voyages_min)
+# Nettoyage des lignes vides (sans nom) avant le calcul
+data_bacs_propres = data_bacs.dropna(subset=["nom"]).copy()
+data_bacs_propres = data_bacs_propres[data_bacs_propres["nom"].astype(str).str.strip() != ""]
+
+if len(data_bacs_propres) > 0:
+    total_tonnage = data_bacs_propres["tonnage"].sum()
+    st.metric("Tonnage total à collecter (lignes remplies)", f"{total_tonnage:.2f} T")
+    nb_voyages_min = int(np.ceil(total_tonnage / capacite_camion))
+    st.metric("Nombre minimal de voyages requis", nb_voyages_min)
+else:
+    st.warning("Aucune donnée valide dans le tableau.")
 
 
 # =========================================================
@@ -148,9 +177,9 @@ def penalites_par_noeud(priorites):
     penalites = np.zeros(len(priorites), dtype=int)
     for i, p in enumerate(priorites):
         if p == 1:
-            penalites[i] = 0 # Priorité 1 : aucune pénalité
+            penalites[i] = 0 
         else:
-            penalites[i] = 10000 # Priorité 2 : forte pénalité pour la reléguer en fin de tournée
+            penalites[i] = 10000 
     return penalites
 
 def resoudre_cvrp_multi(distance_matrix, demandes_kg, capacite_kg, penalites_dest, nb_voyages):
@@ -186,15 +215,19 @@ def resoudre_cvrp_multi(distance_matrix, demandes_kg, capacite_kg, penalites_des
 # =========================================================
 if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_container_width=True):
 
-    # Vérification que le tableau n'est pas vide
-    if len(data_bacs) == 0:
-        st.error("Veuillez ajouter au moins un bac dans le tableau.")
+    if len(data_bacs_propres) == 0:
+        st.error("Veuillez remplir au moins une ligne avec un nom de lieu.")
         st.stop()
 
     df_complet = pd.concat([
         pd.DataFrame({"nom": ["🏭 Dépôt"], "tonnage": [0.0], "priorite": [1], "lat": [depot_lat], "lon": [depot_lon]}),
-        data_bacs.reset_index(drop=True)
+        data_bacs_propres.reset_index(drop=True)
     ], ignore_index=True)
+
+    # Vérification de sécurité sur les coordonnées
+    if (df_complet["lat"].abs() > 90).any() or (df_complet["lon"].abs() > 180).any():
+        st.error("❌ Erreur de coordonnées : Les latitudes doivent être comprises entre -90 et 90, et les longitudes entre -180 et 180. Vérifiez votre tableau.")
+        st.stop()
 
     lats = df_complet["lat"].tolist()
     lons = df_complet["lon"].tolist()
@@ -259,7 +292,6 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
                 "Lon": df_complet.iloc[0]["lon"]
             })
 
-            # On garde le voyage s'il n'est pas vide
             if len(route) > 2:
                 tournees.extend(route)
 
@@ -293,7 +325,6 @@ if st.session_state.resultats is not None:
     df_route = pd.DataFrame(res['tournees'])
     st.dataframe(df_route, use_container_width=True)
 
-    # Vérification de la priorisation
     st.subheader("🎯 Vérification de la priorisation")
     for v in sorted(df_route["Voyage"].unique()):
         sous = df_route[(df_route["Voyage"] == v) & (df_route["Lieu"] != "🏭 Dépôt")]
