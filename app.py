@@ -23,6 +23,8 @@ st.markdown("Cette application calcule l'itinéraire optimal d'un camion en fonc
 # =========================================================
 if "resultats" not in st.session_state:
     st.session_state.resultats = None
+if "fichier_actuel" not in st.session_state:
+    st.session_state.fichier_actuel = None
 
 # =========================================================
 # BARRE LATÉRALE : PARAMÈTRES
@@ -49,10 +51,11 @@ with st.sidebar:
     if st.button("🗑️ Réinitialiser la page", use_container_width=True, type="secondary"):
         st.session_state.resultats = None
         st.session_state.df_edite = None
+        st.session_state.fichier_actuel = None
         st.rerun()
 
 # =========================================================
-# CHARGEMENT DES DONNÉES
+# CHARGEMENT DES DONNÉES (CORRIGÉ ICI)
 # =========================================================
 @st.cache_data
 def donnees_exemple():
@@ -68,28 +71,43 @@ def donnees_exemple():
                 -7.5980, -7.6230, -7.6350, -7.6520, -7.6410, -7.6210]
     })
 
-if "df_edite" not in st.session_state or st.session_state.df_edite is None:
-    if uploaded_file is not None:
+# Si un fichier est importé, on vérifie s'il s'agit d'un NOUVEAU fichier
+if uploaded_file is not None:
+    if st.session_state.fichier_actuel != uploaded_file.name:
         try:
             if uploaded_file.name.endswith('.csv'):
+                # L'ajout de sep=None permet de lire les CSV séparés par des virgules ou des points-virgules
                 df_import = pd.read_csv(uploaded_file, sep=None, engine='python')
             else:
                 df_import = pd.read_excel(uploaded_file)
                 
             colonnes_voulues = ["nom", "tonnage", "priorite", "lat", "lon"]
             if not set(colonnes_voulues).issubset(df_import.columns):
-                st.error(f"Le fichier doit contenir les colonnes : {colonnes_voulues}")
+                st.error(f"Le fichier doit contenir exactement les colonnes : {colonnes_voulues}")
                 st.stop()
                 
+            # On force la lecture en numérique pour éviter les plantages
+            df_import["tonnage"] = pd.to_numeric(df_import["tonnage"], errors="coerce").fillna(0.0)
+            df_import["priorite"] = pd.to_numeric(df_import["priorite"], errors="coerce").fillna(2).astype(int)
+            df_import["lat"] = pd.to_numeric(df_import["lat"], errors="coerce")
+            df_import["lon"] = pd.to_numeric(df_import["lon"], errors="coerce")
+            
+            # On enregistre les données dans la mémoire
             st.session_state.df_edite = df_import[colonnes_voulues].copy()
-            st.success(f"✅ {len(st.session_state.df_edite)} bacs importés.")
+            st.session_state.fichier_actuel = uploaded_file.name
+            st.success(f"✅ {len(st.session_state.df_edite)} bacs importés avec succès !")
+            st.rerun() # On rafraîchit pour afficher le tableau
         except Exception as e:
             st.error(f"Erreur de lecture du fichier : {e}")
             st.stop()
-    else:
-        st.session_state.df_edite = donnees_exemple()
-        st.info("ℹ️ Données d'exemple utilisées. Vous pouvez les modifier ci-dessous.")
 
+# Si aucun fichier n'est importé et qu'il n'y a pas de données en mémoire, on charge l'exemple
+if "df_edite" not in st.session_state or st.session_state.df_edite is None:
+    st.session_state.df_edite = donnees_exemple()
+    st.session_state.fichier_actuel = None
+    st.info("ℹ️ Données d'exemple utilisées. Vous pouvez les modifier ci-dessous ou importer un fichier.")
+
+# Sécurité pour s'assurer que la priorité est un entier
 st.session_state.df_edite["priorite"] = pd.to_numeric(st.session_state.df_edite["priorite"], errors="coerce").fillna(2).astype(int)
 
 # =========================================================
@@ -135,20 +153,13 @@ data_bacs = st.data_editor(
 st.session_state.df_edite = data_bacs
 
 # === NETTOYAGE STRICT DU TABLEAU AVANT LE CALCUL ===
-# 1. On transforme tout en numérique pour éviter les erreurs
 data_bacs["tonnage"] = pd.to_numeric(data_bacs["tonnage"], errors="coerce")
 data_bacs["lat"] = pd.to_numeric(data_bacs["lat"], errors="coerce")
 data_bacs["lon"] = pd.to_numeric(data_bacs["lon"], errors="coerce")
 
-# 2. On supprime les lignes où le nom est vide OU où les coordonnées sont manquantes (None)
 data_bacs_propres = data_bacs.dropna(subset=["nom", "tonnage", "lat", "lon"]).copy()
-
-# 3. On garde uniquement les noms qui contiennent du texte (pas juste des espaces)
 data_bacs_propres = data_bacs_propres[data_bacs_propres["nom"].astype(str).str.strip() != ""]
-
-# 4. On remplace les tonnages manquants par 0
 data_bacs_propres["tonnage"] = data_bacs_propres["tonnage"].fillna(0.0)
-
 
 if len(data_bacs_propres) > 0:
     total_tonnage = data_bacs_propres["tonnage"].sum()
@@ -157,7 +168,6 @@ if len(data_bacs_propres) > 0:
     st.metric("Nombre minimal de voyages requis", nb_voyages_min)
 else:
     st.warning("Aucune donnée valide. Remplissez au moins une ligne (nom, tonnage, lat, lon).")
-
 
 # =========================================================
 # FONCTIONS
@@ -225,8 +235,6 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
         data_bacs_propres.reset_index(drop=True)
     ], ignore_index=True)
 
-    # VÉRIFICATION ANTI-CRASH
-    # On s'assure que les colonnes sont bien numériques avant de faire .abs()
     try:
         df_complet["lat"] = pd.to_numeric(df_complet["lat"], errors="coerce")
         df_complet["lon"] = pd.to_numeric(df_complet["lon"], errors="coerce")
@@ -236,7 +244,7 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
             st.stop()
 
         if (df_complet["lat"].abs() > 90).any() or (df_complet["lon"].abs() > 180).any():
-            st.error("❌ Les coordonnées sont fausses ! La Latitude doit être entre -90 et 90, et la Longitude entre -180 et 180 (exemple : 33.593305 et -7.631378). Corrigez les lignes concernées.")
+            st.error("❌ Les coordonnées sont fausses ! La Latitude doit être entre -90 et 90, et la Longitude entre -180 et 180 (ex: 33.593305).")
             st.stop()
     except Exception as e:
         st.error(f"Erreur de format dans les coordonnées : {e}")
