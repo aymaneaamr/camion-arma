@@ -55,7 +55,7 @@ with st.sidebar:
         st.rerun()
 
 # =========================================================
-# CHARGEMENT DES DONNÉES (CORRIGÉ ICI)
+# CHARGEMENT DES DONNÉES
 # =========================================================
 @st.cache_data
 def donnees_exemple():
@@ -76,21 +76,26 @@ if uploaded_file is not None:
     if st.session_state.fichier_actuel != uploaded_file.name:
         try:
             if uploaded_file.name.endswith('.csv'):
-                # L'ajout de sep=None permet de lire les CSV séparés par des virgules ou des points-virgules
-                df_import = pd.read_csv(uploaded_file, sep=None, engine='python')
+                # 1. On lit le CSV (séparateur point-virgule)
+                df_import = pd.read_csv(uploaded_file, sep=';', dtype=str)
+                
+                # 2. On supprime les lignes complètement vides ou remplies de ';'
+                df_import = df_import.dropna(how='all')
+                df_import = df_import[df_import['nom'].notna() & (df_import['nom'].str.strip() != '')]
             else:
-                df_import = pd.read_excel(uploaded_file)
+                df_import = pd.read_excel(uploaded_file, dtype=str)
                 
             colonnes_voulues = ["nom", "tonnage", "priorite", "lat", "lon"]
             if not set(colonnes_voulues).issubset(df_import.columns):
                 st.error(f"Le fichier doit contenir exactement les colonnes : {colonnes_voulues}")
                 st.stop()
-                
-            # On force la lecture en numérique pour éviter les plantages
-            df_import["tonnage"] = pd.to_numeric(df_import["tonnage"], errors="coerce").fillna(0.0)
+            
+            # 3. LE CORRECTIF EST ICI : on remplace les virgules par des points
+            # et on force la conversion en nombres
+            df_import["tonnage"] = df_import["tonnage"].str.replace(',', '.').astype(float)
             df_import["priorite"] = pd.to_numeric(df_import["priorite"], errors="coerce").fillna(2).astype(int)
-            df_import["lat"] = pd.to_numeric(df_import["lat"], errors="coerce")
-            df_import["lon"] = pd.to_numeric(df_import["lon"], errors="coerce")
+            df_import["lat"] = df_import["lat"].str.replace(',', '.').astype(float)
+            df_import["lon"] = df_import["lon"].str.replace(',', '.').astype(float)
             
             # On enregistre les données dans la mémoire
             st.session_state.df_edite = df_import[colonnes_voulues].copy()
@@ -98,7 +103,7 @@ if uploaded_file is not None:
             st.success(f"✅ {len(st.session_state.df_edite)} bacs importés avec succès !")
             st.rerun() # On rafraîchit pour afficher le tableau
         except Exception as e:
-            st.error(f"Erreur de lecture du fichier : {e}")
+            st.error(f"Erreur de lecture du fichier. Vérifiez que les colonnes tonnage, lat et lon ne contiennent que des chiffres : {e}")
             st.stop()
 
 # Si aucun fichier n'est importé et qu'il n'y a pas de données en mémoire, on charge l'exemple
