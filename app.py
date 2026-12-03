@@ -38,17 +38,6 @@ with st.sidebar:
         min_value=10, max_value=80, value=25, step=5
     )
 
-    st.header("🎯 Priorité")
-    st.caption("Les lieux avec une priorité basse (ex: 1) seront visités avant ceux avec une priorité haute (ex: 3).")
-    poids_prio_2 = st.number_input(
-        "Pénalité priorité 2 (m)",
-        min_value=0, max_value=5000, value=500, step=100
-    )
-    poids_prio_3 = st.number_input(
-        "Pénalité priorité 3+ (m)",
-        min_value=0, max_value=10000, value=1500, step=100
-    )
-
     st.header("📍 Coordonnées du dépôt")
     depot_lat = st.number_input("Latitude dépôt", value=33.454679632627425, format="%.15f")
     depot_lon = st.number_input("Longitude dépôt", value=-7.5165075382799795, format="%.15f")
@@ -73,7 +62,7 @@ def donnees_exemple():
                 "Anfa", "Roches Noires", "Mers Sultan", "Derb Sultan", "Oulfa",
                 "Sidi Maarouf", "Californie"],
         "tonnage": [2.5, 1.8, 3.2, 2.1, 1.5, 2.8, 1.2, 2.0, 1.7, 2.4, 3.0, 1.9],
-        "priorite": [1, 2, 1, 3, 1, 2, 3, 1, 2, 1, 3, 2],
+        "priorite": [1, 2, 1, 2, 1, 2, 2, 1, 2, 1, 2, 2],
         "lat": [33.5869, 33.5917, 33.6072, 33.5678, 33.5950, 33.6028,
                 33.6055, 33.5886, 33.5805, 33.5462, 33.5350, 33.5450],
         "lon": [-7.6320, -7.6780, -7.5380, -7.6650, -7.6180, -7.6520,
@@ -111,7 +100,7 @@ st.session_state.df_edite["priorite"] = pd.to_numeric(st.session_state.df_edite[
 # AFFICHAGE ET MODIFICATION DES DONNÉES
 # =========================================================
 st.subheader("📋 Données des bacs (Modifiables)")
-st.markdown("Vous pouvez modifier les valeurs, ajouter des lignes ou en supprimer directement dans le tableau ci-dessous.")
+st.markdown("Vous pouvez modifier les valeurs, ajouter des lignes ou en supprimer. **1 = Top priorité**, **2 = Secondaire**.")
 
 # st.data_editor permet de modifier le tableau
 data_bacs = st.data_editor(
@@ -121,7 +110,7 @@ data_bacs = st.data_editor(
     column_config={
         "nom": st.column_config.TextColumn("Nom du lieu", required=True),
         "tonnage": st.column_config.NumberColumn("Tonnage (T)", min_value=0.0, step=0.1, format="%.2f", required=True),
-        "priorite": st.column_config.NumberColumn("Priorité (1=Top)", min_value=1, step=1, required=True),
+        "priorite": st.column_config.NumberColumn("Priorité (1 ou 2)", min_value=1, max_value=2, step=1, required=True),
         "lat": st.column_config.NumberColumn("Latitude", format="%.6f", required=True),
         "lon": st.column_config.NumberColumn("Longitude", format="%.6f", required=True),
     }
@@ -153,16 +142,15 @@ def calculer_matrice_distances(lats, lons):
             matrice[i][j] = R * (2 * np.arctan2(np.sqrt(a), np.sqrt(1-a)))
     return matrice.astype(int)
 
-def penalites_par_noeud(priorites, poids_2, poids_3):
-    """Retourne un tableau de pénalité (en mètres) selon la priorité (1=top, 2=moyen, 3+=faible)."""
+def penalites_par_noeud(priorites):
+    """Retourne un tableau de pénalité (en mètres). 
+    Priorité 1 = 0m, Priorité 2 = 10000m pour forcer l'ordre."""
     penalites = np.zeros(len(priorites), dtype=int)
     for i, p in enumerate(priorites):
         if p == 1:
-            penalites[i] = 0 # Priorité maximale : aucune pénalité
-        elif p == 2:
-            penalites[i] = int(poids_2)
-        else: # p >= 3
-            penalites[i] = int(poids_3)
+            penalites[i] = 0 # Priorité 1 : aucune pénalité
+        else:
+            penalites[i] = 10000 # Priorité 2 : forte pénalité pour la reléguer en fin de tournée
     return penalites
 
 def resoudre_cvrp_multi(distance_matrix, demandes_kg, capacite_kg, penalites_dest, nb_voyages):
@@ -217,7 +205,7 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
     tonnage_total_a_collecter = sum(demandes_kg)
     nb_voyages = max(1, int(np.ceil(tonnage_total_a_collecter / capacite_kg))) if capacite_kg > 0 else 1
 
-    penalites = penalites_par_noeud(priorites, poids_prio_2, poids_prio_3)
+    penalites = penalites_par_noeud(priorites)
 
     with st.spinner(f"Calcul de la meilleure tournée en cours ({nb_voyages} voyages)..."):
         dist_matrix = calculer_matrice_distances(lats, lons)
@@ -313,7 +301,7 @@ if st.session_state.resultats is not None:
             continue
         ordre_prios = sous["Priorité"].tolist()
         ok = all(ordre_prios[i] <= ordre_prios[i+1] for i in range(len(ordre_prios)-1))
-        st.write(f"**Voyage {v}** : Ordre des priorités {ordre_prios} — {'✅ respectée' if ok else '⚠️ ordre mixte (dû à la distance)'}")
+        st.write(f"**Voyage {v}** : Ordre des priorités {ordre_prios} — {'✅ respectée' if ok else '⚠️ ordre mixte'}")
 
     st.subheader("📍 Carte de l'itinéraire")
     m = folium.Map(location=[np.mean(res['lats']), np.mean(res['lons'])], zoom_start=12)
@@ -329,10 +317,8 @@ if st.session_state.resultats is not None:
                 icone, couleur_m = "home", "red"
             elif row["Priorité"] == 1:
                 icone, couleur_m = "star", "darkblue"
-            elif row["Priorité"] == 2:
-                icone, couleur_m = "trash", "green"
             else:
-                icone, couleur_m = "trash", "lightgray"
+                icone, couleur_m = "trash", "green"
 
             folium.Marker(
                 location=[row["Lat"], row["Lon"]],
