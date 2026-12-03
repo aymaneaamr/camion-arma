@@ -31,7 +31,7 @@ with st.sidebar:
     st.header("⚙️ Paramètres du camion")
     capacite_camion = st.number_input(
         "Capacité maximale (tonnes)",
-        min_value=1.0, max_value=200.0, value=14.0, step=0.5 # Modifié à 200 max
+        min_value=1.0, max_value=200.0, value=14.0, step=0.5
     )
     vitesse_moyenne = st.number_input(
         "Vitesse moyenne (km/h)",
@@ -46,7 +46,6 @@ with st.sidebar:
     uploaded_file = st.file_uploader("Importer un fichier CSV ou Excel", type=["csv", "xlsx", "xls"])
     
     st.markdown("---")
-    # BOUTON DE RÉINITIALISATION
     if st.button("🗑️ Réinitialiser la page", use_container_width=True, type="secondary"):
         st.session_state.resultats = None
         st.session_state.df_edite = None
@@ -69,7 +68,6 @@ def donnees_exemple():
                 -7.5980, -7.6230, -7.6350, -7.6520, -7.6410, -7.6210]
     })
 
-# Initialisation du DataFrame dans la session si vide
 if "df_edite" not in st.session_state or st.session_state.df_edite is None:
     if uploaded_file is not None:
         try:
@@ -78,7 +76,6 @@ if "df_edite" not in st.session_state or st.session_state.df_edite is None:
             else:
                 df_import = pd.read_excel(uploaded_file)
                 
-            # On ne garde que les colonnes nécessaires
             colonnes_voulues = ["nom", "tonnage", "priorite", "lat", "lon"]
             if not set(colonnes_voulues).issubset(df_import.columns):
                 st.error(f"Le fichier doit contenir les colonnes : {colonnes_voulues}")
@@ -93,7 +90,6 @@ if "df_edite" not in st.session_state or st.session_state.df_edite is None:
         st.session_state.df_edite = donnees_exemple()
         st.info("ℹ️ Données d'exemple utilisées. Vous pouvez les modifier ci-dessous.")
 
-# Sécurité pour s'assurer que la priorité est un entier
 st.session_state.df_edite["priorite"] = pd.to_numeric(st.session_state.df_edite["priorite"], errors="coerce").fillna(2).astype(int)
 
 # =========================================================
@@ -105,7 +101,6 @@ st.markdown("Vous pouvez modifier les valeurs, ajouter des lignes ou en supprime
 col_btn1, col_btn2 = st.columns([1, 4])
 with col_btn1:
     if st.button("➕ Ajouter 1 ligne"):
-        # Crée une nouvelle ligne vide et l'ajoute au DataFrame
         nouvelle_ligne = pd.DataFrame({"nom": [""], "tonnage": [0.0], "priorite": [2], "lat": [depot_lat], "lon": [depot_lon]})
         st.session_state.df_edite = pd.concat([st.session_state.df_edite, nouvelle_ligne], ignore_index=True)
         st.rerun()
@@ -124,10 +119,9 @@ with col_btn2:
             st.session_state.df_edite = pd.concat([st.session_state.df_edite, nouvelles_lignes], ignore_index=True)
             st.rerun()
 
-# st.data_editor permet de modifier le tableau
 data_bacs = st.data_editor(
     st.session_state.df_edite,
-    num_rows="dynamic", # Permet d'ajouter/supprimer des lignes via l'interface
+    num_rows="dynamic",
     use_container_width=True,
     column_config={
         "nom": st.column_config.TextColumn("Nom du lieu", required=True),
@@ -138,20 +132,31 @@ data_bacs = st.data_editor(
     }
 )
 
-# Mise à jour de la session avec les modifications
 st.session_state.df_edite = data_bacs
 
-# Nettoyage des lignes vides (sans nom) avant le calcul
-data_bacs_propres = data_bacs.dropna(subset=["nom"]).copy()
+# === NETTOYAGE STRICT DU TABLEAU AVANT LE CALCUL ===
+# 1. On transforme tout en numérique pour éviter les erreurs
+data_bacs["tonnage"] = pd.to_numeric(data_bacs["tonnage"], errors="coerce")
+data_bacs["lat"] = pd.to_numeric(data_bacs["lat"], errors="coerce")
+data_bacs["lon"] = pd.to_numeric(data_bacs["lon"], errors="coerce")
+
+# 2. On supprime les lignes où le nom est vide OU où les coordonnées sont manquantes (None)
+data_bacs_propres = data_bacs.dropna(subset=["nom", "tonnage", "lat", "lon"]).copy()
+
+# 3. On garde uniquement les noms qui contiennent du texte (pas juste des espaces)
 data_bacs_propres = data_bacs_propres[data_bacs_propres["nom"].astype(str).str.strip() != ""]
+
+# 4. On remplace les tonnages manquants par 0
+data_bacs_propres["tonnage"] = data_bacs_propres["tonnage"].fillna(0.0)
+
 
 if len(data_bacs_propres) > 0:
     total_tonnage = data_bacs_propres["tonnage"].sum()
-    st.metric("Tonnage total à collecter (lignes remplies)", f"{total_tonnage:.2f} T")
+    st.metric("Tonnage total à collecter (lignes valides)", f"{total_tonnage:.2f} T")
     nb_voyages_min = int(np.ceil(total_tonnage / capacite_camion))
     st.metric("Nombre minimal de voyages requis", nb_voyages_min)
 else:
-    st.warning("Aucune donnée valide dans le tableau.")
+    st.warning("Aucune donnée valide. Remplissez au moins une ligne (nom, tonnage, lat, lon).")
 
 
 # =========================================================
@@ -172,8 +177,6 @@ def calculer_matrice_distances(lats, lons):
     return matrice.astype(int)
 
 def penalites_par_noeud(priorites):
-    """Retourne un tableau de pénalité (en mètres). 
-    Priorité 1 = 0m, Priorité 2 = 10000m pour forcer l'ordre."""
     penalites = np.zeros(len(priorites), dtype=int)
     for i, p in enumerate(priorites):
         if p == 1:
@@ -187,7 +190,6 @@ def resoudre_cvrp_multi(distance_matrix, demandes_kg, capacite_kg, penalites_des
     manager = pywrapcp.RoutingIndexManager(n, nb_voyages, 0)
     routing = pywrapcp.RoutingModel(manager)
 
-    # Coût d'arc : distance + pénalité de priorité
     def distance_callback(from_index, to_index):
         from_node = manager.IndexToNode(from_index)
         to_node = manager.IndexToNode(to_index)
@@ -196,7 +198,6 @@ def resoudre_cvrp_multi(distance_matrix, demandes_kg, capacite_kg, penalites_des
     transit_idx = routing.RegisterTransitCallback(distance_callback)
     routing.SetArcCostEvaluatorOfAllVehicles(transit_idx)
 
-    # Contrainte tonnage
     def demande_callback(from_index):
         return demandes_kg[manager.IndexToNode(from_index)]
     demande_idx = routing.RegisterUnaryTransitCallback(demande_callback)
@@ -216,7 +217,7 @@ def resoudre_cvrp_multi(distance_matrix, demandes_kg, capacite_kg, penalites_des
 if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_container_width=True):
 
     if len(data_bacs_propres) == 0:
-        st.error("Veuillez remplir au moins une ligne avec un nom de lieu.")
+        st.error("Veuillez remplir au moins une ligne avec un nom de lieu et des coordonnées valides.")
         st.stop()
 
     df_complet = pd.concat([
@@ -224,9 +225,21 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
         data_bacs_propres.reset_index(drop=True)
     ], ignore_index=True)
 
-    # Vérification de sécurité sur les coordonnées
-    if (df_complet["lat"].abs() > 90).any() or (df_complet["lon"].abs() > 180).any():
-        st.error("❌ Erreur de coordonnées : Les latitudes doivent être comprises entre -90 et 90, et les longitudes entre -180 et 180. Vérifiez votre tableau.")
+    # VÉRIFICATION ANTI-CRASH
+    # On s'assure que les colonnes sont bien numériques avant de faire .abs()
+    try:
+        df_complet["lat"] = pd.to_numeric(df_complet["lat"], errors="coerce")
+        df_complet["lon"] = pd.to_numeric(df_complet["lon"], errors="coerce")
+        
+        if df_complet["lat"].isna().any() or df_complet["lon"].isna().any():
+            st.error("❌ Il y a des cases vides (None) dans vos coordonnées. Veuillez les corriger.")
+            st.stop()
+
+        if (df_complet["lat"].abs() > 90).any() or (df_complet["lon"].abs() > 180).any():
+            st.error("❌ Les coordonnées sont fausses ! La Latitude doit être entre -90 et 90, et la Longitude entre -180 et 180 (exemple : 33.593305 et -7.631378). Corrigez les lignes concernées.")
+            st.stop()
+    except Exception as e:
+        st.error(f"Erreur de format dans les coordonnées : {e}")
         st.stop()
 
     lats = df_complet["lat"].tolist()
@@ -281,7 +294,6 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
                 distance_totale += routing.GetArcCostForVehicle(index, next_index, v)
                 index = next_index
 
-            # Retour au dépôt
             route.append({
                 "Voyage": v + 1,
                 "Lieu": df_complet.iloc[0]["nom"],
