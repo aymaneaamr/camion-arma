@@ -6,7 +6,10 @@ from folium.plugins import Fullscreen
 from streamlit_folium import st_folium
 from ortools.constraint_solver import routing_enums_pb2
 from ortools.constraint_solver import pywrapcp
-import requests # NOUVEAU : Pour interroger l'API routière OSRM
+import requests
+import sqlite3 # NOUVEAU : Base de données SQLite
+import json
+import os
 
 # =========================================================
 # CONFIGURATION DE LA PAGE
@@ -20,11 +23,95 @@ st.set_page_config(
 st.title("🚛 Optimisation de la collecte des déchets")
 st.markdown("Cette application calcule l'itinéraire optimal d'un camion en fonction du **tonnage** et de la **priorité**.")
 
+# Nom de la base de données
+DB_NAME = "donnees_camion.db"
+
 # =========================================================
-# INITIALISATION DE LA MÉMOIRE
+# GESTION DE LA BASE DE DONNÉES (SQLITE)
+# =========================================================
+def init_db():
+    """Crée les tables si elles n'existent pas."""
+    conn = sqlite3.connect(DB_NAME)
+    c = conn.cursor()
+    # Table pour les bacs
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS bacs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            nom TEXT,
+            tonnage REAL,
+            priorite INTEGER,
+            lat REAL,
+            lon REAL
+        )
+    ''')
+    # Table pour les résultats
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS resultats (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            donnees_json TEXT
+        )
+    ''')
+    conn.commit()
+    conn.close()
+
+def sauvegarder_bacs(df):
+    """Sauvegarde le tableau des bacs dans SQLite."""
+    conn = sqlite3.connect(DB_NAME)
+    df.to_sql('bacs', conn, if_exists='replace', index=False)
+    conn.close()
+
+def charger_bacs():
+    """Charge le tableau des bacs depuis SQLite."""
+    conn = sqlite3.connect(DB_NAME)
+    try:
+        df = pd.read_sql('SELECT nom, tonnage, priorite, lat, lon FROM bacs', conn)
+    except:
+        df = pd.DataFrame()
+    conn.close()
+    return df
+
+def sauvegarder_resultats(resultats_dict):
+    """Sauvegarde les résultats du calcul dans SQLite au format JSON."""
+    conn = sqlite3.connect(DB_NAME)
+    c = conn.cursor()
+    json_str = json.dumps(resultats_dict)
+    c.execute('''
+        INSERT INTO resultats (id, donnees_json) VALUES (1, ?)
+        ON CONFLICT(id) DO UPDATE SET donnees_json=excluded.donnees_json
+    ''', (json_str,))
+    conn.commit()
+    conn.close()
+
+def charger_resultats():
+    """Charge les résultats depuis SQLite."""
+    conn = sqlite3.connect(DB_NAME)
+    c = conn.cursor()
+    c.execute('SELECT donnees_json FROM resultats WHERE id = 1')
+    row = c.fetchone()
+    conn.close()
+    if row:
+        return json.loads(row[0])
+    return None
+
+def vider_db():
+    """Vide complètement la base de données."""
+    conn = sqlite3.connect(DB_NAME)
+    c = conn.cursor()
+    c.execute('DROP TABLE IF EXISTS bacs')
+    c.execute('DROP TABLE IF EXISTS resultats')
+    conn.commit()
+    conn.close()
+    init_db()
+
+# Initialisation de la base au démarrage
+init_db()
+
+# =========================================================
+# INITIALISATION DE LA MÉMOIRE (Chargement depuis SQLite)
 # =========================================================
 if "resultats" not in st.session_state:
-    st.session_state.resultats = None
+    st.session_state.resultats = charger_resultats()
+
 if "fichier_actuel" not in st.session_state:
     st.session_state.fichier_actuel = None
 
@@ -38,7 +125,6 @@ with st.sidebar:
         min_value=1.0, max_value=200.0, value=14.0, step=0.5
     )
     
-    # Vitesse fixée par défaut (le champ a été supprimé de l'interface)
     vitesse_moyenne = 25
 
     st.header("📍 Coordonnées du dépôt")
@@ -50,6 +136,7 @@ with st.sidebar:
     
     st.markdown("---")
     if st.button("🗑️ Réinitialiser la page", use_container_width=True, type="secondary"):
+        vider_db()
         st.session_state.resultats = None
         st.session_state.df_edite = None
         st.session_state.fichier_actuel = None
@@ -72,6 +159,7 @@ def donnees_exemple():
                 -7.5980, -7.6230, -7.6350, -7.6520, -7.6410, -7.6210]
     })
 
+# --- 1. Si un fichier vient d'être importé ---
 if uploaded_file is not None:
     if st.session_state.fichier_actuel != uploaded_file.name:
         try:
@@ -94,16 +182,28 @@ if uploaded_file is not None:
             
             st.session_state.df_edite = df_import[colonnes_voulues].copy()
             st.session_state.fichier_actuel = uploaded_file.name
+            
+            # Sauvegarde SQLite
+            sauvegarder_bacs(st.session_state.df_edite)
+            
             st.success(f"✅ {len(st.session_state.df_edite)} bacs importés avec succès !")
             st.rerun()
         except Exception as e:
             st.error(f"Erreur de lecture du fichier. Vérifiez les colonnes : {e}")
             st.stop()
 
-if "df_edite" not in st.session_state or st.session_state.df_edite is None:
-    st.session_state.df_edite = donnees_exemple()
-    st.session_state.fichier_actuel = None
-    st.info("ℹ️ Données d'exemple utilisées. Vous pouvez les modifier ci-dessous ou importer un fichier.")
+# --- 2. Si pas de fichier mais une sauvegarde existe dans SQLite ---
+elif "df_edite" not in st.session_state or st.session_state.df_edite is None:
+    df_sql = charger_bacs()
+    if not df_sql.empty:
+        st.session_state.df_edite = df_sql
+    else:
+        # --- 3. Si vraiment rien, on met les données d'exemple ---
+        st.session_state.df_edite = donnees_exemple()
+        st.session_state.fichier_actuel = None
+        if uploaded_file is None:
+            st.info("ℹ️ Données d'exemple utilisées. Vous pouvez les modifier ci-dessous ou importer un fichier.")
+        sauvegarder_bacs(st.session_state.df_edite)
 
 st.session_state.df_edite["priorite"] = pd.to_numeric(st.session_state.df_edite["priorite"], errors="coerce").fillna(2).astype(int)
 
@@ -118,6 +218,7 @@ with col_btn1:
     if st.button("➕ Ajouter 1 ligne"):
         nouvelle_ligne = pd.DataFrame({"nom": [""], "tonnage": [0.0], "priorite": [2], "lat": [depot_lat], "lon": [depot_lon]})
         st.session_state.df_edite = pd.concat([st.session_state.df_edite, nouvelle_ligne], ignore_index=True)
+        sauvegarder_bacs(st.session_state.df_edite)
         st.rerun()
 
 with col_btn2:
@@ -132,8 +233,10 @@ with col_btn2:
                 "lon": [depot_lon] * lignes_manquantes
             })
             st.session_state.df_edite = pd.concat([st.session_state.df_edite, nouvelles_lignes], ignore_index=True)
+            sauvegarder_bacs(st.session_state.df_edite)
             st.rerun()
 
+# Détection des modifications du tableau pour sauvegarde automatique
 data_bacs = st.data_editor(
     st.session_state.df_edite,
     num_rows="dynamic",
@@ -147,7 +250,10 @@ data_bacs = st.data_editor(
     }
 )
 
-st.session_state.df_edite = data_bacs
+# Si le tableau a été modifié manuellement par l'utilisateur
+if not data_bacs.equals(st.session_state.df_edite):
+    st.session_state.df_edite = data_bacs
+    sauvegarder_bacs(st.session_state.df_edite) # Sauvegarde SQLite
 
 data_bacs["tonnage"] = pd.to_numeric(data_bacs["tonnage"], errors="coerce")
 data_bacs["lat"] = pd.to_numeric(data_bacs["lat"], errors="coerce")
@@ -264,6 +370,7 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
     if solution is None:
         st.error("❌ Erreur : impossible de trouver une solution avec ces paramètres.")
         st.session_state.resultats = None
+        sauvegarder_resultats(None)
     else:
         tournees = []
         distance_totale = 0
@@ -319,6 +426,9 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
             "lons": lons,
             "nb_voyages": nb_voyages
         }
+        
+        # --- SAUVEGARDE DES RÉSULTATS DANS SQLITE ---
+        sauvegarder_resultats(st.session_state.resultats)
 
 # =========================================================
 # AFFICHAGE DES RÉSULTATS ET DE LA CARTE
@@ -348,12 +458,8 @@ if st.session_state.resultats is not None:
         ok = all(ordre_prios[i] <= ordre_prios[i+1] for i in range(len(ordre_prios)-1))
         st.write(f"**Voyage {v}** : Ordre des priorités {ordre_prios} — {'✅ respectée' if ok else '⚠️ ordre mixte'}")
 
-    # -----------------------------------------------------------------
-    # SECTION CARTE : CHOIX DU TYPE DE TRAJET
-    # -----------------------------------------------------------------
     st.subheader("📍 Carte de l'itinéraire")
     
-    # Bouton pour choisir le mode de tracé
     mode_trajet = st.radio(
         "Type de trajet à afficher :",
         ["Vol d'oiseau (lignes droites)", "Routier (suit les rues)"],
@@ -375,7 +481,6 @@ if st.session_state.resultats is not None:
         df_voyage = df_route[df_route["Voyage"] == v]
         if df_voyage.empty: continue
 
-        # 1. Ajout des marqueurs (inchangé)
         for i, row in df_voyage.iterrows():
             if "Dépôt" in row["Lieu"]:
                 icone, couleur_m = "home", "red"
@@ -392,22 +497,18 @@ if st.session_state.resultats is not None:
                 icon=folium.Icon(color=couleur_m, icon=icone, prefix="fa")
             ).add_to(m)
 
-        # 2. Tracé de la ligne selon le mode choisi
         if mode_trajet == "Vol d'oiseau (lignes droites)":
-            # Mode simple : on relie les points directement
             coords = [[row["Lat"], row["Lon"]] for i, row in df_voyage.iterrows()]
             folium.PolyLine(coords, color=couleurs[(v-1) % len(couleurs)],
                             weight=4, opacity=0.8, tooltip=f"Voyage {v}").add_to(m)
         
         else:
-            # Mode routier : on demande le chemin à OSRM pour chaque segment
-            points = [(row["Lon"], row["Lat"]) for i, row in df_voyage.iterrows()] # OSRM attend (Lon, Lat)
+            points = [(row["Lon"], row["Lat"]) for i, row in df_voyage.iterrows()]
             
             for i in range(len(points) - 1):
                 start = points[i]
                 end = points[i+1]
                 
-                # Construction de l'URL OSRM
                 url = f"http://router.project-osrm.org/route/v1/driving/{start[0]},{start[1]};{end[0]},{end[1]}?geometries=geojson"
                 
                 try:
@@ -415,20 +516,16 @@ if st.session_state.resultats is not None:
                     if response.status_code == 200:
                         data = response.json()
                         if data['routes']:
-                            # OSRM renvoie [Lon, Lat], Folium attend [Lat, Lon]
                             route_coords = [(coord[1], coord[0]) for coord in data['routes'][0]['geometry']['coordinates']]
                             
                             folium.PolyLine(route_coords, color=couleurs[(v-1) % len(couleurs)],
                                             weight=4, opacity=0.8, tooltip=f"Voyage {v}").add_to(m)
                 except Exception as e:
-                    # En cas d'erreur (pas d'internet...), on trace une ligne droite en pointillés gris
                     folium.PolyLine([[start[1], start[0]], [end[1], end[0]]], 
                                     color="grey", weight=2, dash_array='5').add_to(m)
 
-    # Affichage de la carte avec Streamlit Folium
     st_folium(m, width=None, height=600, use_container_width=True)
 
-    # Téléchargement du CSV
     csv_export = df_route.to_csv(index=False).encode("utf-8")
     st.download_button("⬇️ Télécharger l'itinéraire complet (CSV)",
                        csv_export, "itineraires_multi_voyages.csv", "text/csv",
