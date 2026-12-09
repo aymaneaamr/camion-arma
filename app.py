@@ -2,9 +2,11 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import folium
+from folium.plugins import Fullscreen # NOUVEAU : Pour le bouton plein écran
 from streamlit_folium import st_folium
 from ortools.constraint_solver import routing_enums_pb2
 from ortools.constraint_solver import pywrapcp
+from io import BytesIO # NOUVEAU : Pour la génération du fichier HTML
 
 # =========================================================
 # CONFIGURATION DE LA PAGE
@@ -16,7 +18,7 @@ st.set_page_config(
 )
 
 st.title("🚛 Optimisation de la collecte des déchets")
-st.markdown("Cette application calcule l'itinéraire optimal d'un camion en fonction du **tonnage** et de la **priorité**. Si le tonnage total dépasse la capacité, le camion fera **plusieurs voyages**.")
+st.markdown("Cette application calcule l'itinéraire optimal d'un camion en fonction du **tonnage** et de la **priorité**.")
 
 # =========================================================
 # INITIALISATION DE LA MÉMOIRE
@@ -71,15 +73,11 @@ def donnees_exemple():
                 -7.5980, -7.6230, -7.6350, -7.6520, -7.6410, -7.6210]
     })
 
-# Si un fichier est importé, on vérifie s'il s'agit d'un NOUVEAU fichier
 if uploaded_file is not None:
     if st.session_state.fichier_actuel != uploaded_file.name:
         try:
             if uploaded_file.name.endswith('.csv'):
-                # 1. On lit le CSV (séparateur point-virgule)
                 df_import = pd.read_csv(uploaded_file, sep=';', dtype=str)
-                
-                # 2. On supprime les lignes complètement vides ou remplies de ';'
                 df_import = df_import.dropna(how='all')
                 df_import = df_import[df_import['nom'].notna() & (df_import['nom'].str.strip() != '')]
             else:
@@ -90,29 +88,24 @@ if uploaded_file is not None:
                 st.error(f"Le fichier doit contenir exactement les colonnes : {colonnes_voulues}")
                 st.stop()
             
-            # 3. LE CORRECTIF EST ICI : on remplace les virgules par des points
-            # et on force la conversion en nombres
             df_import["tonnage"] = df_import["tonnage"].str.replace(',', '.').astype(float)
             df_import["priorite"] = pd.to_numeric(df_import["priorite"], errors="coerce").fillna(2).astype(int)
             df_import["lat"] = df_import["lat"].str.replace(',', '.').astype(float)
             df_import["lon"] = df_import["lon"].str.replace(',', '.').astype(float)
             
-            # On enregistre les données dans la mémoire
             st.session_state.df_edite = df_import[colonnes_voulues].copy()
             st.session_state.fichier_actuel = uploaded_file.name
             st.success(f"✅ {len(st.session_state.df_edite)} bacs importés avec succès !")
-            st.rerun() # On rafraîchit pour afficher le tableau
+            st.rerun()
         except Exception as e:
-            st.error(f"Erreur de lecture du fichier. Vérifiez que les colonnes tonnage, lat et lon ne contiennent que des chiffres : {e}")
+            st.error(f"Erreur de lecture du fichier. Vérifiez les colonnes : {e}")
             st.stop()
 
-# Si aucun fichier n'est importé et qu'il n'y a pas de données en mémoire, on charge l'exemple
 if "df_edite" not in st.session_state or st.session_state.df_edite is None:
     st.session_state.df_edite = donnees_exemple()
     st.session_state.fichier_actuel = None
     st.info("ℹ️ Données d'exemple utilisées. Vous pouvez les modifier ci-dessous ou importer un fichier.")
 
-# Sécurité pour s'assurer que la priorité est un entier
 st.session_state.df_edite["priorite"] = pd.to_numeric(st.session_state.df_edite["priorite"], errors="coerce").fillna(2).astype(int)
 
 # =========================================================
@@ -157,7 +150,6 @@ data_bacs = st.data_editor(
 
 st.session_state.df_edite = data_bacs
 
-# === NETTOYAGE STRICT DU TABLEAU AVANT LE CALCUL ===
 data_bacs["tonnage"] = pd.to_numeric(data_bacs["tonnage"], errors="coerce")
 data_bacs["lat"] = pd.to_numeric(data_bacs["lat"], errors="coerce")
 data_bacs["lon"] = pd.to_numeric(data_bacs["lon"], errors="coerce")
@@ -171,8 +163,6 @@ if len(data_bacs_propres) > 0:
     st.metric("Tonnage total à collecter (lignes valides)", f"{total_tonnage:.2f} T")
     nb_voyages_min = int(np.ceil(total_tonnage / capacite_camion))
     st.metric("Nombre minimal de voyages requis", nb_voyages_min)
-else:
-    st.warning("Aucune donnée valide. Remplissez au moins une ligne (nom, tonnage, lat, lon).")
 
 # =========================================================
 # FONCTIONS
@@ -249,7 +239,7 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
             st.stop()
 
         if (df_complet["lat"].abs() > 90).any() or (df_complet["lon"].abs() > 180).any():
-            st.error("❌ Les coordonnées sont fausses ! La Latitude doit être entre -90 et 90, et la Longitude entre -180 et 180 (ex: 33.593305).")
+            st.error("❌ Les coordonnées sont fausses ! La Latitude doit être entre -90 et 90, et la Longitude entre -180 et 180.")
             st.stop()
     except Exception as e:
         st.error(f"Erreur de format dans les coordonnées : {e}")
@@ -332,7 +322,7 @@ if st.button("🚀 Calculer l'itinéraire optimal", type="primary", use_containe
         }
 
 # =========================================================
-# AFFICHAGE DES RÉSULTATS
+# AFFICHAGE DES RÉSULTATS ET DE LA CARTE
 # =========================================================
 if st.session_state.resultats is not None:
     res = st.session_state.resultats
@@ -359,8 +349,22 @@ if st.session_state.resultats is not None:
         ok = all(ordre_prios[i] <= ordre_prios[i+1] for i in range(len(ordre_prios)-1))
         st.write(f"**Voyage {v}** : Ordre des priorités {ordre_prios} — {'✅ respectée' if ok else '⚠️ ordre mixte'}")
 
+    # -----------------------------------------------------------------
+    # NOUVEAU : CRÉATION DE LA CARTE AVEC PLEIN ÉCRAN ET TÉLÉCHARGEMENT
+    # -----------------------------------------------------------------
     st.subheader("📍 Carte de l'itinéraire")
+    
+    # Création de la carte
     m = folium.Map(location=[np.mean(res['lats']), np.mean(res['lons'])], zoom_start=12)
+    
+    # NOUVEAU : Ajout du bouton "Plein écran" sur la carte
+    Fullscreen(
+        position="topright",
+        title="Agrandir la carte",
+        title_cancel="Quitter le plein écran",
+        force_separate_button=True,
+    ).add_to(m)
+
     couleurs = ["blue", "purple", "orange", "darkred", "cadetblue", "darkgreen"]
 
     for v in range(1, res['nb_voyages'] + 1):
@@ -388,8 +392,23 @@ if st.session_state.resultats is not None:
         folium.PolyLine(coords, color=couleurs[(v-1) % len(couleurs)],
                         weight=4, opacity=0.8, tooltip=f"Voyage {v}").add_to(m)
 
-    st_folium(m, width=None, height=500, use_container_width=True)
+    # Affichage de la carte avec Streamlit Folium
+    st_folium(m, width=None, height=600, use_container_width=True)
 
-    csv_export = df_route.to_csv(index=False).encode("utf-8")
-    st.download_button("⬇️ Télécharger l'itinéraire complet (CSV)",
-                       csv_export, "itineraires_multi_voyages.csv", "text/csv")
+    # NOUVEAU : Bouton pour télécharger la carte
+    # On convertit l'objet Folium en chaîne HTML
+    html_map = m.get_root().render()
+    
+    # On prépare les boutons de téléchargement côte à côte
+    col_dl1, col_dl2 = st.columns(2)
+    
+    with col_dl1:
+        csv_export = df_route.to_csv(index=False).encode("utf-8")
+        st.download_button("⬇️ Télécharger l'itinéraire complet (CSV)",
+                           csv_export, "itineraires_multi_voyages.csv", "text/csv",
+                           use_container_width=True)
+                           
+    with col_dl2:
+        st.download_button("🗺️ Télécharger la carte interactive (HTML)",
+                           html_map, "carte_itineraire.html", "text/html",
+                           use_container_width=True)
