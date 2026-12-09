@@ -2,11 +2,10 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import folium
-from folium.plugins import Fullscreen # NOUVEAU : Pour le bouton plein écran
+from folium.plugins import Fullscreen
 from streamlit_folium import st_folium
 from ortools.constraint_solver import routing_enums_pb2
 from ortools.constraint_solver import pywrapcp
-from io import BytesIO # NOUVEAU : Pour la génération du fichier HTML
 
 # =========================================================
 # CONFIGURATION DE LA PAGE
@@ -37,10 +36,9 @@ with st.sidebar:
         "Capacité maximale (tonnes)",
         min_value=1.0, max_value=200.0, value=14.0, step=0.5
     )
-    vitesse_moyenne = st.number_input(
-        "Vitesse moyenne (km/h)",
-        min_value=10, max_value=80, value=25, step=5
-    )
+    
+    # Vitesse fixée par défaut (le champ a été supprimé de l'interface)
+    vitesse_moyenne = 25
 
     st.header("📍 Coordonnées du dépôt")
     depot_lat = st.number_input("Latitude dépôt", value=33.454679632627425, format="%.15f")
@@ -334,7 +332,7 @@ if st.session_state.resultats is not None:
     col2.metric("Tonnage collecté", f"{res['tonnage_total']:.2f} T")
     col3.metric("Capacité camion", f"{res['capacite_camion']:.2f} T")
     duree_h = (res['distance_totale'] / 1000) / res['vitesse_moyenne']
-    col4.metric("Durée estimée", f"{duree_h:.2f} h")
+    col4.metric("Durée estimée (à 25 km/h)", f"{duree_h:.2f} h")
 
     st.subheader("🗺️ Ordre de collecte par voyage")
     df_route = pd.DataFrame(res['tournees'])
@@ -349,15 +347,10 @@ if st.session_state.resultats is not None:
         ok = all(ordre_prios[i] <= ordre_prios[i+1] for i in range(len(ordre_prios)-1))
         st.write(f"**Voyage {v}** : Ordre des priorités {ordre_prios} — {'✅ respectée' if ok else '⚠️ ordre mixte'}")
 
-    # -----------------------------------------------------------------
-    # NOUVEAU : CRÉATION DE LA CARTE AVEC PLEIN ÉCRAN ET TÉLÉCHARGEMENT
-    # -----------------------------------------------------------------
     st.subheader("📍 Carte de l'itinéraire")
     
-    # Création de la carte
     m = folium.Map(location=[np.mean(res['lats']), np.mean(res['lons'])], zoom_start=12)
     
-    # NOUVEAU : Ajout du bouton "Plein écran" sur la carte
     Fullscreen(
         position="topright",
         title="Agrandir la carte",
@@ -392,23 +385,10 @@ if st.session_state.resultats is not None:
         folium.PolyLine(coords, color=couleurs[(v-1) % len(couleurs)],
                         weight=4, opacity=0.8, tooltip=f"Voyage {v}").add_to(m)
 
-    # Affichage de la carte avec Streamlit Folium
     st_folium(m, width=None, height=600, use_container_width=True)
 
-    # NOUVEAU : Bouton pour télécharger la carte
-    # On convertit l'objet Folium en chaîne HTML
-    html_map = m.get_root().render()
-    
-    # On prépare les boutons de téléchargement côte à côte
-    col_dl1, col_dl2 = st.columns(2)
-    
-    with col_dl1:
-        csv_export = df_route.to_csv(index=False).encode("utf-8")
-        st.download_button("⬇️ Télécharger l'itinéraire complet (CSV)",
-                           csv_export, "itineraires_multi_voyages.csv", "text/csv",
-                           use_container_width=True)
-                           
-    with col_dl2:
-        st.download_button("🗺️ Télécharger la carte interactive (HTML)",
-                           html_map, "carte_itineraire.html", "text/html",
-                           use_container_width=True)
+    # Il ne reste plus que le téléchargement du CSV
+    csv_export = df_route.to_csv(index=False).encode("utf-8")
+    st.download_button("⬇️ Télécharger l'itinéraire complet (CSV)",
+                       csv_export, "itineraires_multi_voyages.csv", "text/csv",
+                       use_container_width=True)
