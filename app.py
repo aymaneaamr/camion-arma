@@ -6,6 +6,7 @@ from folium.plugins import Fullscreen
 from streamlit_folium import st_folium
 from ortools.constraint_solver import routing_enums_pb2
 from ortools.constraint_solver import pywrapcp
+import requests # NOUVEAU : Pour interroger l'API routière OSRM
 
 # =========================================================
 # CONFIGURATION DE LA PAGE
@@ -347,8 +348,18 @@ if st.session_state.resultats is not None:
         ok = all(ordre_prios[i] <= ordre_prios[i+1] for i in range(len(ordre_prios)-1))
         st.write(f"**Voyage {v}** : Ordre des priorités {ordre_prios} — {'✅ respectée' if ok else '⚠️ ordre mixte'}")
 
+    # -----------------------------------------------------------------
+    # SECTION CARTE : CHOIX DU TYPE DE TRAJET
+    # -----------------------------------------------------------------
     st.subheader("📍 Carte de l'itinéraire")
     
+    # Bouton pour choisir le mode de tracé
+    mode_trajet = st.radio(
+        "Type de trajet à afficher :",
+        ["Vol d'oiseau (lignes droites)", "Routier (suit les rues)"],
+        horizontal=True
+    )
+
     m = folium.Map(location=[np.mean(res['lats']), np.mean(res['lons'])], zoom_start=12)
     
     Fullscreen(
@@ -364,7 +375,7 @@ if st.session_state.resultats is not None:
         df_voyage = df_route[df_route["Voyage"] == v]
         if df_voyage.empty: continue
 
-        coords = []
+        # 1. Ajout des marqueurs (inchangé)
         for i, row in df_voyage.iterrows():
             if "Dépôt" in row["Lieu"]:
                 icone, couleur_m = "home", "red"
@@ -380,14 +391,44 @@ if st.session_state.resultats is not None:
                        f"Tonnage : {row['Tonnage (T)']} T"),
                 icon=folium.Icon(color=couleur_m, icon=icone, prefix="fa")
             ).add_to(m)
-            coords.append([row["Lat"], row["Lon"]])
 
-        folium.PolyLine(coords, color=couleurs[(v-1) % len(couleurs)],
-                        weight=4, opacity=0.8, tooltip=f"Voyage {v}").add_to(m)
+        # 2. Tracé de la ligne selon le mode choisi
+        if mode_trajet == "Vol d'oiseau (lignes droites)":
+            # Mode simple : on relie les points directement
+            coords = [[row["Lat"], row["Lon"]] for i, row in df_voyage.iterrows()]
+            folium.PolyLine(coords, color=couleurs[(v-1) % len(couleurs)],
+                            weight=4, opacity=0.8, tooltip=f"Voyage {v}").add_to(m)
+        
+        else:
+            # Mode routier : on demande le chemin à OSRM pour chaque segment
+            points = [(row["Lon"], row["Lat"]) for i, row in df_voyage.iterrows()] # OSRM attend (Lon, Lat)
+            
+            for i in range(len(points) - 1):
+                start = points[i]
+                end = points[i+1]
+                
+                # Construction de l'URL OSRM
+                url = f"http://router.project-osrm.org/route/v1/driving/{start[0]},{start[1]};{end[0]},{end[1]}?geometries=geojson"
+                
+                try:
+                    response = requests.get(url, timeout=5)
+                    if response.status_code == 200:
+                        data = response.json()
+                        if data['routes']:
+                            # OSRM renvoie [Lon, Lat], Folium attend [Lat, Lon]
+                            route_coords = [(coord[1], coord[0]) for coord in data['routes'][0]['geometry']['coordinates']]
+                            
+                            folium.PolyLine(route_coords, color=couleurs[(v-1) % len(couleurs)],
+                                            weight=4, opacity=0.8, tooltip=f"Voyage {v}").add_to(m)
+                except Exception as e:
+                    # En cas d'erreur (pas d'internet...), on trace une ligne droite en pointillés gris
+                    folium.PolyLine([[start[1], start[0]], [end[1], end[0]]], 
+                                    color="grey", weight=2, dash_array='5').add_to(m)
 
+    # Affichage de la carte avec Streamlit Folium
     st_folium(m, width=None, height=600, use_container_width=True)
 
-    # Il ne reste plus que le téléchargement du CSV
+    # Téléchargement du CSV
     csv_export = df_route.to_csv(index=False).encode("utf-8")
     st.download_button("⬇️ Télécharger l'itinéraire complet (CSV)",
                        csv_export, "itineraires_multi_voyages.csv", "text/csv",
